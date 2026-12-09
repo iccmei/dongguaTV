@@ -2,16 +2,34 @@ name: Docker Build & Publish (Multi-Arch)
 
 on:
   push:
-    branches: [ "main" ]
     # Publish semver tags as releases.
     tags: [ 'v*.*.*' ]
+    # main 一更新就重建 latest(以前只有打 tag / 手动才构建,latest 曾落后 main 53 个提交)
+    branches: [ "main" ]
+    # 不进网站运行的改动不用重建(打 tag 时不看这个列表,照常构建)
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'android/**'
+      - 'scripts/**'
+      - 'promo/**'
+      - 'cloudflare-*.js'
+      - '.github/workflows/android-build.yml'
   pull_request:
     branches: [ "main" ]
+  # 手动重建 latest:Node 基础镜像出安全补丁时不必等发版
+  workflow_dispatch:
+
+# 连着推几次 main:只留最新一次的构建,旧的取消,免得旧镜像晚完成把 latest 盖回去(每个 tag 各跑各的)
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
-  REGISTRY: ghcr.io
+  GHCR_REGISTRY: ghcr.io
+  DOCKERHUB_IMAGE: ednovas/dongguatv
   # ghcr.io requires lowercase image names
-  IMAGE_NAME: ${{ github.repository_owner }}/dongguatv
+  GHCR_IMAGE: ${{ github.repository_owner }}/dongguatv
 
 jobs:
   build:
@@ -34,21 +52,32 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Log into registry ${{ env.REGISTRY }}
+      # 登录 GitHub Container Registry
+      - name: Log into GHCR
         if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ${{ env.GHCR_REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # 登录 Docker Hub
+      - name: Log into Docker Hub
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: |
+            ${{ env.GHCR_REGISTRY }}/${{ env.GHCR_IMAGE }}
+            docker.io/${{ env.DOCKERHUB_IMAGE }}
           tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=latest
             type=semver,pattern={{version}}
 
       # 多架构构建并推送
@@ -64,5 +93,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          # 启用 provenance 和 sbom (可选，用于安全审计)
+          # 禁用 provenance 并使用 Docker manifest v2 格式 (兼容旧版 Docker)
           provenance: false
+          sbom: false
+          outputs: type=image,oci-mediatypes=false
